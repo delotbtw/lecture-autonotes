@@ -35,7 +35,7 @@ def recording(clean: np.ndarray, offset: float, drift: float) -> np.ndarray:
 def process(tmp_path: Path, video: Path, external: np.ndarray) -> tuple[Sync, np.ndarray]:
     path = write_wav(tmp_path / "recorder.wav", external)
     code = cli.main(
-        ["run", str(video), "--subject", "dm", "--corners", CORNERS, "--audio", str(path)]
+        ["run", str(video), "--subject", "dm", "--corners", CORNERS, "--audio", str(path), "--mock"]
     )
     assert code == 0
     folder = tmp_path / "results" / video.stem

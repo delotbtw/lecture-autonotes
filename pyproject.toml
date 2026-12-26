@@ -9,9 +9,9 @@ dependencies = [
     "scipy",
     "opencv-python",
     "pydantic",
-    "google-genai",
     "python-dotenv",
     "gigaam[torch]",
+    "openai>=3.76.1",
 ]
 
 [project.scripts]

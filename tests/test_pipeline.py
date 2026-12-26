@@ -19,7 +19,7 @@ STUB_FILES = ["transcript.json", "frames.json", "blocks.json", "lecture.md"]
 
 
 def run(video: Path, *extra: str) -> int:
-    return cli.main(["run", str(video), "--subject", "algo", "--corners", CORNERS, *extra])
+    return cli.main(["run", str(video), "--subject", "algo", "--corners", CORNERS, "--mock", *extra])
 
 
 def stamps(folder: Path) -> dict[str, int]:
@@ -159,5 +159,5 @@ def test_error_unavailable_output(
 def test_error_bad_corners(
     video: Path, capsys: pytest.CaptureFixture[str], corners: str
 ) -> None:
-    code = cli.main(["run", str(video), "--subject", "algo", "--corners", corners])
+    code = cli.main(["run", str(video), "--subject", "algo", "--corners", corners, "--mock"])
     check_error(capsys, code, "Ошибка")

@@ -56,3 +56,15 @@ wipe_residue_share = 0.2       # at most this share of its strokes may be new
 composite_samples = 5
 obstructed_fraction = 0.05     # board share never seen on a frame that calls for another one
 jpeg_quality = 95
+
+[board]
+# OpenAI-compatible API; the key is POLZA_API_KEY from `.env`.
+base_url = "https://polza.ai/api/v1"
+model = "google/gemini-3.8-flash"
+reasoning_effort = "low"
+timeout = 180                  # seconds per request
+retries = 5                    # after 408, 429, 5xx and connection errors
+retry_pause = 2                # seconds, doubled after every retry
+max_requests = 200             # per run, retries included
+concurrency = 4                # image readings at once
+seeds = [11, 23]               # one per independent reading

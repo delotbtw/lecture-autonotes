@@ -9,7 +9,7 @@ from scipy.io import wavfile
 from lecture import assemble, audio, board, board_region, frames, speech, storage
 from lecture.config import Config, Context
 from lecture.errors import LectureError
-from lecture.models import Blocks, Frames, Meta, Region, Sync, Transcript
+from lecture.models import Frames, Meta, Region, Sync, Transcript
 
 STEPS = ("region", "audio", "speech", "frames", "board", "assemble")
 MODULES = {"audio": audio, "speech": speech, "frames": frames, "board": board, "assemble": assemble}
@@ -45,7 +45,7 @@ def is_done(ctx: Context, step: str) -> bool:
         saved = storage.read_model(ctx.frames_path, Frames)
         return all((ctx.lecture_dir / frame.file).is_file() for frame in saved.frames)
     if step == "board":
-        return storage.is_valid(ctx.blocks_path, Blocks)
+        return board.is_complete(ctx)
     return ctx.lecture_path.is_file() and ctx.lecture_path.stat().st_size > 0
 
 
@@ -58,6 +58,8 @@ def invalidate(ctx: Context, steps: Sequence[str]) -> None:
 
 def run_step(ctx: Context, step: str, corners: Sequence[str] | None = None) -> None:
     print(f"[{step}] выполняется")
+    if step == "board":
+        invalidate(ctx, ("assemble",))
     if step == "region":
         board_region.run(ctx, corners)
     else:

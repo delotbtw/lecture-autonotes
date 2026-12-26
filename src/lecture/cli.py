@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from lecture import pipeline
+from lecture import board, pipeline
 from lecture.config import load_config
 from lecture.errors import LectureError
 
@@ -17,6 +17,18 @@ class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
         self.exit(2, f"Ошибка в аргументах команды ({message}). Справка: {self.prog} --help\n")
+
+
+def positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("нужно число не меньше 1")
+    return value
+
+
+def add_board_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--mock", action="store_true", help="заглушка вместо чтения доски по API")
+    parser.add_argument("--limit", type=positive, metavar="N", help="обработать первые N кадров")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,18 +45,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--force", action="store_true", help="пересчитать все шаги")
     run.add_argument("--corners", action="append", metavar="УГЛЫ", help=CORNERS_HELP)
+    add_board_flags(run)
 
     step = commands.add_parser("step", help="выполнить один шаг")
     step.add_argument("step", choices=pipeline.STEPS, metavar="ШАГ", help=", ".join(pipeline.STEPS))
     step.add_argument("lecture_dir", type=Path, metavar="ПАПКА_ЛЕКЦИИ")
     step.add_argument("--corners", action="append", metavar="УГЛЫ", help=CORNERS_HELP)
+    add_board_flags(step)
+
+    photos = commands.add_parser("read-photos", help="прочитать фото доски без видео и речи")
+    photos.add_argument("folder", type=Path, metavar="ПАПКА")
+    photos.add_argument("--subject", required=True, choices=SUBJECTS, help="предмет")
+    add_board_flags(photos)
     return parser
 
 
 def redact(text: str) -> str:
-    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        if value := os.environ.get(name):
-            text = text.replace(value, "***")
+    if value := os.environ.get(board.KEY_NAME, "").strip():
+        text = text.replace(value, "***")
     return text
 
 
@@ -52,7 +70,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         config = load_config()
-        if args.command == "run":
+        section = config.model_extra.setdefault("board", {})
+        if args.mock:
+            section["mock"] = True
+        if args.limit:
+            section["limit"] = args.limit
+        if args.command == "read-photos":
+            if board.read_photos(config, args.folder, args.subject):
+                return 1
+        elif args.command == "run":
             folder = pipeline.run_pipeline(
                 config,
                 args.video,
