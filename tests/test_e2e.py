@@ -27,7 +27,11 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(board, "find_dotenv", lambda **_: "")
     monkeypatch.setenv(board.KEY_NAME, "test-key")
 
-    def create(**params: object) -> SimpleNamespace:
+    def create(**params: object) -> SimpleNamespace | list[SimpleNamespace]:
+        if params.get("stream"):
+            text = "\\chapter{Проба}\nФормула $x^2$.\n===СОМНЕНИЯ===\n- нет"
+            choice = SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason="stop")
+            return [SimpleNamespace(choices=[choice], usage=SimpleNamespace(cost_rub=50.0))]
         if params["response_format"]["json_schema"]["name"] == "reading":
             reply = {"lines": [{"where": "центр", "text": "$x^2$"}], "figures": []}
         else:
@@ -88,9 +92,10 @@ def test_one_command_builds_the_notes(tmp_path: Path, capsys: pytest.CaptureFixt
     assert len(re.findall(r"^\[РАСХОЖДЕНИЕ \|", text, re.M)) == marks
     assert len(re.findall(r"^\| \d+ \|", text, re.M)) == marks
     assert f"за этот запуск {blocks.requests}" in output
-    for step in ("region", "audio", "speech", "frames", "board", "assemble"):
+    for step in ("region", "audio", "speech", "frames", "board", "assemble", "chapter"):
         assert re.search(rf"{step} \d+\.\d с", output), step
-    assert f"[итог] конспект: {folder / 'lecture.md'}" in output
+    assert f"[итог] конспект: {folder / 'chapter.pdf'}" in output
+    assert (folder / "chapter.pdf").read_bytes().startswith(b"%PDF")
 
     assert cli.main(command) == 0
     assert "за этот запуск 0" in capsys.readouterr().out

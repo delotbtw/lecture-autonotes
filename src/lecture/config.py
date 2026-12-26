@@ -85,3 +85,19 @@ class Context:
     @property
     def lecture_path(self) -> Path:
         return self.lecture_dir / "lecture.md"
+
+    @property
+    def chapter_answer_path(self) -> Path:
+        return self.lecture_dir / "chapter.json"
+
+    @property
+    def chapter_tex_path(self) -> Path:
+        return self.lecture_dir / "chapter.tex"
+
+    @property
+    def chapter_pdf_path(self) -> Path:
+        return self.lecture_dir / "chapter.pdf"
+
+    @property
+    def chapter_notes_path(self) -> Path:
+        return self.lecture_dir / "chapter_notes.md"

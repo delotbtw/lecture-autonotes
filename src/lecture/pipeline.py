@@ -7,13 +7,20 @@ from pathlib import Path
 
 from scipy.io import wavfile
 
-from lecture import assemble, audio, board, board_region, frames, speech, storage
+from lecture import assemble, audio, board, board_region, chapter, frames, speech, storage
 from lecture.config import Config, Context
 from lecture.errors import LectureError
 from lecture.models import Blocks, Frames, Meta, Region, Sync, Transcript
 
-STEPS = ("region", "audio", "speech", "frames", "board", "assemble")
-MODULES = {"audio": audio, "speech": speech, "frames": frames, "board": board, "assemble": assemble}
+STEPS = ("region", "audio", "speech", "frames", "board", "assemble", "chapter")
+MODULES = {
+    "audio": audio,
+    "speech": speech,
+    "frames": frames,
+    "board": board,
+    "assemble": assemble,
+    "chapter": chapter,
+}
 
 
 def outputs(ctx: Context, step: str) -> list[Path]:
@@ -24,6 +31,12 @@ def outputs(ctx: Context, step: str) -> list[Path]:
         "frames": [ctx.frames_path],
         "board": [ctx.blocks_path],
         "assemble": [ctx.lecture_path],
+        "chapter": [
+            ctx.chapter_answer_path,
+            ctx.chapter_tex_path,
+            ctx.chapter_pdf_path,
+            ctx.chapter_notes_path,
+        ],
     }[step]
 
 
@@ -47,6 +60,8 @@ def is_done(ctx: Context, step: str) -> bool:
         return all((ctx.lecture_dir / frame.file).is_file() for frame in saved.frames)
     if step == "board":
         return board.is_complete(ctx)
+    if step == "chapter":
+        return chapter.is_complete(ctx)
     return ctx.lecture_path.is_file() and ctx.lecture_path.stat().st_size > 0
 
 
@@ -60,7 +75,7 @@ def invalidate(ctx: Context, steps: Sequence[str]) -> None:
 def run_step(ctx: Context, step: str, corners: Sequence[str] | None = None) -> None:
     print(f"[{step}] выполняется")
     if step == "board":
-        invalidate(ctx, ("assemble",))
+        invalidate(ctx, ("assemble", "chapter"))
     if step == "region":
         board_region.run(ctx, corners)
     else:
@@ -82,7 +97,9 @@ def report(ctx: Context, durations: dict[str, float | None], before: int) -> Non
     total = saved_requests(ctx)
     print(f"[итог] время шагов: {times}")
     print(f"[итог] запросов к API: за этот запуск {total - before}, всего по лекции {total}")
-    print(f"[итог] конспект: {ctx.lecture_path}")
+    print(f"[итог] черновик с пометками: {ctx.lecture_path}")
+    if ctx.chapter_pdf_path.is_file():
+        print(f"[итог] конспект: {ctx.chapter_pdf_path}")
 
 
 def read_meta(video: Path, external: Path | None, subject: str) -> Meta:
@@ -140,7 +157,7 @@ def stale_steps(old: Meta, new: Meta) -> Sequence[str]:
     if old.external_audio != new.external_audio:
         return [s for s in STEPS if s not in ("region", "frames")]
     if old.subject != new.subject:
-        return ("board", "assemble")
+        return ("board", "assemble", "chapter")
     return ()
 
 
@@ -178,7 +195,7 @@ def run_pipeline(
         parsed = [board_region.parse_corners(text) for text in corners]
         region = board_region.build_region(parsed, meta.width, meta.height)
         if is_done(ctx, "region") and storage.read_model(ctx.region_path, Region) != region:
-            stale.update(("region", "frames", "board", "assemble"))
+            stale.update(("region", "frames", "board", "assemble", "chapter"))
 
     invalidate(ctx, [s for s in STEPS if s in stale])
     storage.write_model(ctx.meta_path, meta)

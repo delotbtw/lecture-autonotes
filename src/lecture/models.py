@@ -98,3 +98,10 @@ class Blocks(Contract):
     model: str
     requests: int = Field(ge=0)
     blocks: list[Block]
+
+
+class Chapter(Contract):
+    model: str
+    finish: str | None
+    cost: float | None
+    text: str

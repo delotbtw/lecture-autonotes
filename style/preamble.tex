@@ -1,0 +1,108 @@
+% Преамбула v2. Главное требование: читаемость.
+\usepackage{cmap}
+\usepackage[T2A]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[english,russian]{babel}
+\usepackage{paratype}
+
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+
+\usepackage[a4paper,left=2.7cm,right=2.7cm,top=2.4cm,bottom=2.6cm,headheight=15pt]{geometry}
+\linespread{1.08}
+\usepackage[table]{xcolor}
+\usepackage{enumitem,titlesec,fancyhdr,needspace,array,booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[most]{tcolorbox}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,bookmarksnumbered=true]{hyperref}
+
+\definecolor{thmc}{HTML}{1F4E8C}
+\definecolor{defc}{HTML}{6B2D7B}
+\definecolor{idec}{HTML}{2E7D4F}
+\definecolor{exac}{HTML}{8A5A00}
+\definecolor{extc}{HTML}{555555}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.65em plus 0.15em}
+\setlist{itemsep=0.35em,topsep=0.2em,parsep=0pt,leftmargin=1.6em}
+\tolerance=2000 \emergencystretch=3em
+\allowdisplaybreaks[1]
+
+\titleformat{\chapter}[hang]{\normalfont\Huge\bfseries}{\thechapter.}{0.6em}{}
+\titlespacing*{\chapter}{0pt}{0pt}{1.5em}
+\titleformat{\section}{\normalfont\LARGE\bfseries\raggedright}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\normalfont\Large\bfseries\raggedright\color{thmc}}{\thesubsection}{0.7em}{}[{\vspace{2pt}\titlerule[1pt]}]
+\titleformat{\subsubsection}{\normalfont\large\bfseries\raggedright}{}{0pt}{}
+\titlespacing*{\section}{0pt}{1.5em}{0.8em}
+\titlespacing*{\subsection}{0pt}{2em plus 0.4em}{0.6em}
+\titlespacing*{\subsubsection}{0pt}{1.3em plus 0.3em}{0.3em}
+
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{black!55}Дискретная математика}
+\fancyhead[R]{\small\color{black!55}\thepage}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\small\thepage}\renewcommand{\headrulewidth}{0pt}}
+
+\renewcommand{\le}{\leqslant}\renewcommand{\ge}{\geqslant}
+\renewcommand{\phi}{\varphi}
+\renewcommand{\epsilon}{\varepsilon}
+\newcommand{\N}{\mathbb{N}}\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\one}{\mathbf{1}}
+\DeclareMathOperator{\Id}{Id}
+\newcommand{\nd}{\mathop{\text{НОД}}}
+
+% Блоки утверждений: цветная полоса слева и светлый фон
+\newcounter{stmt}[chapter]
+\renewcommand{\thestmt}{\thechapter.\arabic{stmt}}
+\tcbset{stmtbase/.style={enhanced,breakable,sharp corners,boxrule=0pt,frame hidden,
+  left=10pt,right=10pt,top=7pt,bottom=7pt,before skip=1em,after skip=1em,
+  before upper={\setlength{\parskip}{0.5em}}}}
+\newcommand{\newstmt}[3]{%
+  \newtcolorbox{#1}[2][]{stmtbase,colback=#3!6,borderline west={3pt}{0pt}{#3},
+    before upper={\setlength{\parskip}{0.5em}\refstepcounter{stmt}\label{##2}%
+      \textbf{\color{#3}#2~\thestmt\if\relax\detokenize{##1}\relax\else\ (##1)\fi.}\enspace}}}
+\newstmt{theorem}{Теорема}{thmc}
+\newstmt{lemma}{Лемма}{thmc}
+\newstmt{definition}{Определение}{defc}
+
+\newtcolorbox{example}[1][Пример]{stmtbase,colback=exac!5,borderline west={3pt}{0pt}{exac},
+  before upper={\setlength{\parskip}{0.5em}\textbf{\color{exac}#1.}\enspace}}
+\newtcolorbox{idea}{stmtbase,colback=white,borderline west={3pt}{0pt}{idec},top=2pt,bottom=2pt,
+  before upper={\textbf{\color{idec}Идея.}\enspace}}
+\newtcolorbox{recap}[1]{enhanced,breakable,colback=black!4,colframe=black!45,boxrule=0.6pt,arc=2pt,
+  left=10pt,right=10pt,top=6pt,bottom=8pt,before skip=1.2em,after skip=1.2em,
+  title={#1},fonttitle=\bfseries,
+  before upper={\setlength{\parskip}{0.55em}}}
+
+\renewcommand{\qedsymbol}{\ensuremath{\blacksquare}}
+\renewenvironment{proof}[1][Доказательство]{\par\pushQED{\qed}%
+  \textbf{#1.}\enspace\ignorespaces}{\popQED\par}
+% Первый шаг сразу после слова <<Доказательство.>> не начинает новую строку
+\newcommand{\step}[1]{\ifhmode\ifdim\lastkern>0pt\else\par\fi\fi\textbf{#1}\enspace\ignorespaces}
+
+% Заголовок доказательства, когда их несколько
+\newcommand{\proofhead}[1]{\par\Needspace*{8\baselineskip}\vspace{1.1em}%
+  {\large\bfseries\color{thmc!85!black}$\blacktriangleright$\enspace #1\par}\nobreak}
+
+% Крупные части раздела
+\newcommand{\partbanner}[1]{\par\Needspace*{14\baselineskip}\vspace{1.6em}%
+  \begin{tcolorbox}[enhanced,sharp corners,boxrule=0pt,frame hidden,colback=thmc,coltext=white,
+    left=10pt,top=6pt,bottom=6pt]\Large\bfseries #1\end{tcolorbox}}
+
+\newcommand{\extrapart}{\partbanner{Дополнительная теория}%
+  {\color{extc}При первом чтении эту часть можно пропустить: основная теория на неё не опирается.\par}}
+
+% Ленты коэффициентов для производящих функций (главы 07 и 08).
+% \tape[стиль]{столбец}{высота}{подпись}{клетка,клетка,...}; \tapecell[стиль]{столбец}{высота}{клетка}
+% Клетки набираются в математическом режиме. Стрелка между клетками: \tapearrow{столбец}{высота}{столбец}{высота}{подпись}
+\tikzset{
+  tapecell/.style={draw=thmc!55,fill=thmc!6,minimum width=12.5mm,minimum height=7.5mm,inner sep=0pt,font=\small},
+  tapepow/.style={draw=black!30,fill=black!4,text=black!65},
+  tapenew/.style={fill=exac!22},
+  tapehit/.style={fill=idec!22},
+  tapedead/.style={draw=black!40,dashed,fill=white,text=black!45}}
+\newcommand{\tapecell}[4][]{\node[tapecell,#1] at ({1.25*(#2)},{#3}) {$#4$};}
+\newcommand{\tape}[5][]{%
+  \foreach \tapeitem [count=\tapecol from 0] in {#5}{\tapecell[#1]{#2+\tapecol}{#3}{\tapeitem}}%
+  \node[left,font=\small] at ({1.25*(#2)-0.75},{#3}) {#4};}
+\newcommand{\tapearrow}[5]{\draw[-{Stealth[length=2mm]},thick,idec]
+  ({1.25*(#1)},{#2-0.42}) -- node[anchor=north west,xshift=3pt,yshift=2pt,font=\footnotesize,inner sep=1pt] {#5} ({1.25*(#3)},{#4+0.42});}

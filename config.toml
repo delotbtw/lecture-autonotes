@@ -68,3 +68,11 @@ retry_pause = 2                # seconds, doubled after every retry
 max_requests = 200             # per run, retries included
 concurrency = 4                # image readings at once
 seeds = [11, 23]               # one per independent reading
+
+[chapter]
+# The final text: one request per lecture, about 50 rubles with Sonnet.
+model = "anthropic/claude-sonnet-5.6"
+reasoning_effort = "medium"
+max_tokens = 48000             # answer and reasoning together; also limits the price
+timeout = 900                  # seconds without a single piece of the answer
+style_dir = "style"            # preamble.tex, style.md, example.tex

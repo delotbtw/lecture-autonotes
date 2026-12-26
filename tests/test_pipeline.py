@@ -15,7 +15,7 @@ SCHEMAS = {
     "frames.json": Frames,
     "blocks.json": Blocks,
 }
-STUB_FILES = ["transcript.json", "frames.json", "blocks.json", "lecture.md"]
+STUB_FILES = ["transcript.json", "frames.json", "blocks.json", "lecture.md", "chapter.tex"]
 
 
 @pytest.fixture(autouse=True)

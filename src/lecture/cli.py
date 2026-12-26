@@ -27,7 +27,7 @@ def positive(text: str) -> int:
 
 
 def add_board_flags(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--mock", action="store_true", help="заглушка вместо чтения доски по API")
+    parser.add_argument("--mock", action="store_true", help="заглушки вместо запросов к API")
     parser.add_argument("--limit", type=positive, metavar="N", help="обработать первые N кадров")
 
 
