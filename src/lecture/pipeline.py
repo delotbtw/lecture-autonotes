@@ -20,7 +20,7 @@ def outputs(ctx: Context, step: str) -> list[Path]:
     return {
         "region": [ctx.region_path],
         "audio": [ctx.sync_path, ctx.audio_path],
-        "speech": [ctx.transcript_path],
+        "speech": [ctx.transcript_path, ctx.transcript_windows_path],
         "frames": [ctx.frames_path],
         "board": [ctx.blocks_path],
         "assemble": [ctx.lecture_path],

@@ -67,6 +67,10 @@ class Context:
         return self.lecture_dir / "transcript.json"
 
     @property
+    def transcript_windows_path(self) -> Path:
+        return self.lecture_dir / "transcript_windows.json"
+
+    @property
     def frames_path(self) -> Path:
         return self.lecture_dir / "frames.json"
 

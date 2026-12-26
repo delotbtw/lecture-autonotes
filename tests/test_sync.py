@@ -18,7 +18,7 @@ DRIFT = 0.5 / 600
 def fake_speech(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the speech model out of the tests."""
     segment = Segment(start=1.0, end=2.0, text="Проверка.", words=[])
-    monkeypatch.setattr(speech, "recognize", lambda name, path: ([segment], "fake", 0.0))
+    monkeypatch.setattr(speech, "recognize", lambda name, path: ([segment], [segment], "fake", 0.0))
 
 
 @pytest.fixture(scope="module")

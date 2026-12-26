@@ -12,7 +12,7 @@ from scipy.io import wavfile
 from lecture import speech, storage
 from lecture.config import Config, Context
 from lecture.errors import LectureError
-from lecture.models import Meta, Transcript
+from lecture.models import Meta, Segment, Transcript, Word
 
 RATE = 16_000
 PHRASE = (
@@ -53,8 +53,15 @@ def item(text: str, start: float, end: float) -> SimpleNamespace:
 
 
 class FakeModel:
-    def __init__(self, result: object) -> None:
+    def __init__(self, result: object, windows: list[list[SimpleNamespace]] = ()) -> None:
         self.result = result
+        self.windows = iter(windows)
+
+    def transcribe(self, path: str, word_timestamps: bool = False) -> object:
+        assert word_timestamps
+        assert wavfile.read(path)[1].size <= speech.WINDOW * RATE
+        words = next(self.windows, [])
+        return {"e2e": SimpleNamespace(words=words), "raw": SimpleNamespace(words=[])}
 
     def transcribe_longform(self, path: str, word_timestamps: bool = False) -> object:
         assert word_timestamps
@@ -88,6 +95,89 @@ def test_takes_e2e_head_sorted_without_empty_segments(tmp_path, monkeypatch):
     assert transcript.model == "v4_rnnt"
     assert [s.text for s in transcript.segments] == ["Первый,", "Второй."]
     assert transcript.segments[1].words[0].start == 70.0
+
+
+def heard(text: str, start: float, end: float) -> SimpleNamespace:
+    return SimpleNamespace(text=text, start=start, end=end)
+
+
+def test_windows_keep_every_word_once(tmp_path):
+    ctx = make_context(tmp_path, np.zeros(30 * RATE))
+    # Windows start at 0 and 12 s and hand over at 16 s.
+    first = [
+        heard("раз", 1.0, 1.4),
+        heard("два", 15.7, 16.2),  # middle before 16 s: kept, its copy is dropped
+        heard("три", 16.2, 16.6),  # left to the next window
+        heard("обр", 19.8, 20.0),
+    ]
+    second = [
+        heard("аз", 0.0, 0.2),
+        heard("два", 3.8, 4.3),
+        heard("три", 4.2, 4.6),
+        heard("конец", 17.6, 18.0),
+    ]
+
+    segments = speech.recognize_windows(FakeModel(None, [first, second]), ctx.audio_path)
+
+    words = [(w.w, w.start) for s in segments for w in s.words]
+    assert words == [("раз", 1.0), ("два", 15.7), ("три", 16.2), ("конец", 29.6)]
+
+
+def test_word_on_the_border_seen_differently_is_not_lost(tmp_path):
+    ctx = make_context(tmp_path, np.zeros(30 * RATE))
+    first, second = [heard("слово", 15.9, 16.3)], [heard("слово", 3.7, 4.1)]
+
+    segments = speech.recognize_windows(FakeModel(None, [first, second]), ctx.audio_path)
+
+    assert [s.text for s in segments] == ["слово"]
+
+
+def test_missed_words_fill_only_the_gaps():
+    def segment(*words: tuple[str, float, float]) -> Segment:
+        items = [Word(w=w, start=a, end=b) for w, a, b in words]
+        text = " ".join(w for w, *_ in words)
+        return Segment(start=items[0].start, end=items[-1].end, text=text, words=items)
+
+    first = [segment(("Тание.", 5.0, 6.0)), segment(("Дальше", 10.0, 11.0))]
+    windows = [
+        segment(
+            ("про", 3.0, 3.4),
+            ("сочетание", 5.0, 6.0),
+            ("из", 7.0, 7.2),
+            ("эн", 7.3, 7.6),
+            ("дальше,", 9.3, 9.7),
+            ("вот", 12.0, 12.3),
+        )
+    ]
+
+    merged, missed = speech.add_missed(first, windows)
+
+    assert [s.text for s in merged] == ["про", "Тание.", "из эн", "Дальше", "вот"]
+    assert missed == 4
+    assert [s.text for s in first] == ["Тание.", "Дальше"]
+
+
+def test_word_stretched_into_a_pause_is_not_missed():
+    known = Word(w="порядка.", start=5.0, end=5.5)
+    late = Word(w="порядка.", start=5.1, end=9.0)
+    first = [Segment(start=4.0, end=5.5, text="порядка.", words=[known])]
+    windows = [Segment(start=5.1, end=9.0, text="порядка.", words=[late])]
+
+    assert speech.add_missed(first, windows) == (first, 0)
+
+
+def test_both_passes_are_saved(tmp_path, monkeypatch):
+    result = SimpleNamespace(segments=[item("Первый", 1.0, 2.0)])
+    model = FakeModel(result, [[heard("Первые", 1.0, 2.0), heard("ещё", 5.0, 5.5)]])
+    monkeypatch.setattr(speech, "load_model", lambda name, device: model)
+    ctx = make_context(tmp_path, np.zeros(10 * RATE))
+
+    speech.run(ctx)
+
+    merged = storage.read_model(ctx.transcript_path, Transcript)
+    windows = storage.read_model(ctx.transcript_windows_path, Transcript)
+    assert [s.text for s in merged.segments] == ["Первый", "ещё"]
+    assert [s.text for s in windows.segments] == ["Первые", "ещё"]
 
 
 def test_single_result_model_from_config(tmp_path, monkeypatch):
@@ -192,7 +282,7 @@ def test_ten_minutes_within_limit(tmp_path):
     track = np.tile(phrase, 600 * RATE // len(phrase) + 1)[: 600 * RATE]
     ctx = make_context(tmp_path, track)
 
-    segments, device, elapsed = speech.recognize("v4_rnnt", ctx.audio_path)
+    segments, _, device, elapsed = speech.recognize("v4_rnnt", ctx.audio_path)
 
     print(f"600 s of audio: {elapsed:.1f} s on {device}, {len(segments)} segments")
     assert segments[-1].end > 590

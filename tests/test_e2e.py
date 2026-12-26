@@ -23,7 +23,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
         Segment(start=t, end=t + 3, text=text, words=[])
         for t, text in zip((1.0, 30.0, 80.0, 115.0), SPOKEN, strict=True)
     ]
-    monkeypatch.setattr(speech, "recognize", lambda name, path: (segments, "fake", 0.0))
+    monkeypatch.setattr(speech, "recognize", lambda name, path: (segments, segments, "fake", 0.0))
     monkeypatch.setattr(board, "find_dotenv", lambda **_: "")
     monkeypatch.setenv(board.KEY_NAME, "test-key")
 
