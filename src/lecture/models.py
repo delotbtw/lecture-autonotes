@@ -72,7 +72,8 @@ class Frames(Contract):
 
 
 class Issue(Contract):
-    type: Literal["unreadable", "inaudible", "mismatch", "occluded", "failed"]
+    type: Literal["unreadable", "inaudible", "mismatch", "occluded", "failed", "corrected"]
+    minor: bool = False
     t: float
     t_end: float | None
     frame: str | None
@@ -90,6 +91,7 @@ class Block(Contract):
     board_md: str
     speech_md: str
     issues: list[Issue]
+    board_lines: list[str] = []
 
 
 class Blocks(Contract):

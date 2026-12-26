@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import warnings
 from collections.abc import Callable
@@ -11,7 +12,7 @@ import numpy as np
 import pytest
 from openai import APIConnectionError, APIStatusError
 
-from lecture import board, cli
+from lecture import assemble, board, cli
 from lecture.config import PROJECT_ROOT, Config, Context
 from lecture.errors import LectureError
 from lecture.models import Blocks, Frame, Frames, Meta, Segment, Transcript
@@ -31,12 +32,30 @@ def no_real_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(board.KEY_NAME, KEY)
 
 
-def reading(*lines: str) -> dict:
-    return {"lines": [{"where": "центр", "text": line} for line in lines], "figures": []}
+def reading(*lines: str, labels: tuple = (), figures: tuple = ()) -> dict:
+    written = [(line, False) for line in lines] + [(line, True) for line in labels]
+    return {
+        "lines": [{"where": "центр", "text": text, "figure": figure} for text, figure in written],
+        "figures": list(figures),
+    }
 
 
-def draft(board_md: str = "", title: str = "Блок", speech_md: str = "", issues=()) -> dict:
-    return {"title": title, "board_md": board_md, "speech_md": speech_md, "issues": list(issues)}
+def draft(
+    board_md: str = "",
+    title: str = "Блок",
+    speech_md: str = "",
+    issues=(),
+    new_figures=(),
+    corrections=(),
+) -> dict:
+    return {
+        "title": title,
+        "board_md": board_md,
+        "speech_md": speech_md,
+        "issues": list(issues),
+        "new_figures": list(new_figures),
+        "corrections": [{"old": old, "new": new} for old, new in corrections],
+    }
 
 
 def http_error(code: int) -> APIStatusError:
@@ -487,6 +506,425 @@ def test_occluded_zones_become_issues(tmp_path: Path, fake: Fake) -> None:
     [issue] = result(ctx).blocks[0].issues
     assert issue.type == "occluded"
     assert issue.where == "верх слева, середина по центру"
+
+
+def by_frame(fake: Fake, readings: list[dict], drafts: list[dict]) -> None:
+    """Answer the n-th frame of a run with the n-th reading and draft."""
+    done = []
+
+    def answer(kind: str, seed: int, number: int) -> dict:
+        if kind == "reading":
+            return readings[len(done)]
+        done.append(kind)
+        return drafts[len(done) - 1]
+
+    fake.answer = answer
+
+
+def note(formula: str) -> dict:
+    return {
+        "type": "mismatch", "where": "центр", "t": None, "t_end": None,
+        "board": formula, "speech": "наоборот",
+    }  # fmt: skip
+
+
+def test_third_request_gets_everything_read_before(tmp_path: Path, fake: Fake) -> None:
+    second = ["$S(n,0)=0$", "$S(n,1)=1$", "Урновые схемы"]
+    by_frame(
+        fake,
+        [reading(*second[:2]), reading(*second), reading(*second, "$n=3$")],
+        [draft("$S(n,0)=0$"), draft("Урновые схемы"), draft("$n=3$")],
+    )
+    ctx = make_lecture(tmp_path, THREE)
+    board.run(ctx)
+
+    request = fake.of("draft")[2]["messages"][1]["content"]
+    previous = request.split("## Предыдущий блок этой доски")[1].split("## Речь")[0]
+    assert all(line in previous for line in second)
+    assert "$n=3$" not in previous
+    assert result(ctx).blocks[1].board_lines == second
+
+
+def test_old_blocks_without_lines_give_their_text(tmp_path: Path, fake: Fake) -> None:
+    ctx = make_lecture(tmp_path, THREE[:2])
+    board.run(ctx)
+    saved = json.loads(ctx.blocks_path.read_text())
+    saved["blocks"] = saved["blocks"][:1]
+    del saved["blocks"][0]["board_lines"]
+    saved["blocks"][0]["board_md"] = "старый текст доски"
+    ctx.blocks_path.write_text(json.dumps(saved, ensure_ascii=False))
+    fake.calls.clear()
+    board.run(ctx)
+
+    assert "старый текст доски" in fake.of("draft")[0]["messages"][1]["content"]
+
+
+def compared(first: str, second: str, previous: tuple = ()) -> list[bool]:
+    one = board.Reading.model_validate(reading(first))
+    two = board.Reading.model_validate(reading(second))
+    return [
+        board.is_minor(variants, list(previous), [one, two])
+        for _, variants in board.compare(one, two)
+    ]
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("Сочетания с повторениями", "Сочетания с повторениями."),
+        ("$n=4$,", "$n=4$"),
+        ("$a_1 + a_2$;", "$a_1 + a_2$"),
+        ("без возвр.", "без-возвр."),
+        ("без возвр.", "безвозвр"),
+        ("$1, 2 .. n$", r"$1, 2 \dots n$"),
+        (r"$\Sigma a_i = n$", r"$\sum a_i = n$"),
+        (r"$\underbrace{1+1+1+1}_{\dots}$", r"$\underline{1+1+1+1}$"),
+        (r"$\underbrace{a+b} = c$", r"$a+b = c$"),
+    ],
+)
+def test_harmless_differences_are_minor(first: str, second: str) -> None:
+    assert compared(first, second) in ([], [True])
+
+
+def test_old_line_is_minor() -> None:
+    old = (r"$S(n,k) - \#$ разб. неуп.",)
+    assert compared(r"$S(n,k) - [?]$ разб. неуп.", old[0], old) == [True]
+    assert compared("$n=4$", "", ("$n=4$",)) == [True]
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("$n^k$", "$k^n$"),
+        ("$a_i<a_j$", r"$a_i\le a_j$"),
+        ("$S(0,0)$", "$S(0,1)$"),
+        ("$y_1$", "$y_2$"),
+        ("$a - b$", "$a b$"),
+        (r"$\underbrace{1, 1}_2$", r"$\underbrace{1, 1}_3$"),
+    ],
+)
+def test_meaningful_differences_stay_important(first: str, second: str) -> None:
+    assert compared(first, second, ("Урновые схемы", "$n=4$")) == [False]
+
+
+def test_labels_are_narrow() -> None:
+    def label(text: str) -> bool:
+        return board.is_label(board.Line(where="центр", text=text, figure=True))
+
+    assert all(label(t) for t in ["$1$", "$3$ $4$", r"$\vdots$", "$X$", r"$1, 2 \dots n$"])
+    assert not any(label(t) for t in ["$n!$", "$|X|=n$", "in", "$y_1$", "Биекция", "$n^k$"])
+    assert not board.is_label(board.Line(where="центр", text="$1$", figure=False))
+
+
+def test_minor_marks_are_saved_but_not_written(tmp_path: Path, fake: Fake) -> None:
+    variants = {11: "Урновые схемы.", 23: "Урновые схемы"}
+    fake.answer = lambda kind, seed, n: (
+        reading(variants[seed], f"$y_{1 if seed == 11 else 2}$")
+        if kind == "reading"
+        else draft("Урновые схемы.\n$y_1$")
+    )
+    ctx = make_lecture(tmp_path)
+    board.run(ctx)
+    assemble.run(ctx)
+
+    issues = result(ctx).blocks[0].issues
+    assert sorted(i.minor for i in issues) == [False, True]
+    text = ctx.lecture_path.read_text()
+    body, table = text.split("## Все пометки")
+    assert "Урновые схемы, Урновые схемы" not in body and "варианты: $y_1$, $y_2$" in body
+    assert body.count("[НЕРАЗБОРЧИВО") == 1
+    assert "Урновые схемы., Урновые схемы" in table.split("## Мелкие пометки")[1]
+    assert len(re.findall(r"^\| \d+ \|", table, re.M)) == len(issues)
+    assert "Сомнительных мест: 1, ещё мелких: 1" in text
+
+
+def test_drawing_labels_are_replaced_by_the_figure(tmp_path: Path, fake: Fake) -> None:
+    seen = reading(
+        "Отображения",
+        labels=("$1$", r"$\vdots$", "$n$", "$n!$", "$|X|=n$"),
+        figures=("Стрелки из X в Y",),
+    )
+    kept = "Отображения\n$n!$\n$|X|=n$"
+    by_frame(
+        fake,
+        [seen, seen, reading("$k^n$", figures=("Стрелки из X в Y", "Таблица 2x2"))],
+        [
+            draft(f"{kept}\n$1$\n$\\vdots$\nСхема: выдуманная"),
+            draft(new_figures=[1]),
+            draft("$k^n$", new_figures=[1, 2]),
+        ],
+    )
+    ctx = make_lecture(tmp_path, THREE)
+    board.run(ctx)
+
+    first, second, third = result(ctx).blocks
+    assert first.board_md == f"{kept}\nСхема: Стрелки из X в Y"
+    assert second.board_md == board.NOTHING_NEW  # the same drawing is not repeated
+    assert third.board_md == "$k^n$\nСхема: Таблица 2x2"
+    request = fake.of("draft")[0]["messages"][1]["content"]
+    assert "vdots" not in request and "$n!$" in request
+
+
+def test_correction_marks_the_previous_block(tmp_path: Path, fake: Fake) -> None:
+    by_frame(
+        fake,
+        [reading("$n^k$", "$n=1$"), reading("$k^n$", "$n=1$")],
+        [
+            draft("$n^k$\n$n=1$", issues=[note("$n^k$")]),
+            draft(
+                "$k^n$",
+                corrections=[("n^k", "$k^n$"), ("$m!$", "$k^n$"), ("$n=1$", "$k^n$")],
+            ),
+        ],
+    )
+    ctx = make_lecture(tmp_path, THREE[:2])
+    board.run(ctx)
+    assemble.run(ctx)
+
+    first, second = result(ctx).blocks
+    [issue] = [i for i in first.issues if i.type != "mismatch"]
+    assert (issue.type, issue.frame, issue.t) == ("corrected", "k002", 20.0)
+    assert not issue.minor
+    assert issue.variants == ["n^k", "$k^n$"]
+    assert second.issues == []
+    assert first.board_md == "$n^k$\n$n=1$"
+    text = ctx.lecture_path.read_text()
+    mark = "[ИСПРАВЛЕНО ПОЗЖЕ | 00:00:20 | кадр k002 | было: n^k | стало: $k^n$]"
+    assert f"$n=1$  \n\n{mark}" in text
+
+
+def test_sent_schema_requires_every_field() -> None:
+    reading_schema = board.json_schema(board.Reading)
+    assert "figure" in reading_schema["properties"]["lines"]["items"]["required"]
+    draft_schema = board.json_schema(board.Draft)
+    assert {"new_figures", "corrections"} <= set(draft_schema["required"])
+    assert "default" not in json.dumps([reading_schema, draft_schema])
+
+
+# The examples below come from a real run over a lecture.
+URN = (
+    "| | с возвр. | без возвр. |\n|---|---|---|\n"
+    r"| упорядоч. | $n^k$ | $(n)_k$ |" "\n"
+    r"| неупоряд. | $\left(\binom{n}{k}\right)$ | $\binom{n}{k}$ |"
+)
+
+
+def test_table_is_one_line_compared_by_rows(tmp_path: Path, fake: Fake) -> None:
+    other = URN.replace("|---|---|---|", "| :--- | --- | ---: |").replace("неупоряд.", "неупоред.")
+    fake.answer = lambda kind, seed, n: (
+        reading(URN if seed == 11 else other) if kind == "reading" else draft(URN)
+    )
+    ctx = make_lecture(tmp_path)
+    board.run(ctx)
+    assemble.run(ctx)
+
+    block = result(ctx).blocks[0]
+    assert block.board_md == URN and block.board_lines == [URN]
+    [issue] = block.issues  # one row, not the whole table
+    assert not issue.minor and "неупоред." in issue.variants[1]
+    assert "с возвр." not in issue.variants[1]
+    assert board.latex_problem(URN) is None
+    assert f"\n\n{URN}\n\n" in ctx.lecture_path.read_text()
+
+
+def test_table_gets_empty_lines_and_no_breaks() -> None:
+    text = assemble.paragraphs(f"Урновые схемы\n{URN}\nСхема: урна\n|X| = n")
+    assert text == f"Урновые схемы  \n\n{URN}\n\nСхема: урна  \n|X| = n  "
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("$1, 2 .. k$", "$1, 2, .. k$"),
+        (r"$P(n, a_1..a_k)$", r"$P(n, a_1, .. a_k)$"),
+        (
+            r"$k^n = \sum_{n = a_1 + a_k \atop a_i \ge 0} P$",
+            r"$k^n = \sum_{\substack{n = a_1 + a_k \\ a_i \ge 0}} P$",
+        ),
+    ],
+)
+def test_comma_by_dots_and_stacked_limits_are_minor(first: str, second: str) -> None:
+    assert compared(first, second) == [True]
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (r"$\sum_{a \atop b \ge 0}$", r"$\sum_{\substack{a \\ b \ge 1}}$"),
+        ("$a_1, a_2$", "$a_1 a_2$"),
+        ("$1, 2 .. k$", "$1, 2, .. n$"),
+    ],
+)
+def test_changed_limits_stay_important(first: str, second: str) -> None:
+    assert compared(first, second) == [False]
+
+
+@pytest.mark.parametrize(
+    "whole, pieces, minor",
+    [
+        ("1. Ordered. 4", ["1. Ordered", "$4$"], True),
+        ("1. Ordered. 4", ["1. Ordered", "$5$"], False),
+    ],
+)
+def test_text_split_into_other_lines_is_minor(
+    whole: str, pieces: list[str], minor: bool
+) -> None:
+    one = board.Reading.model_validate(reading(whole))
+    two = board.Reading.model_validate(reading(*pieces))
+    for readings in ([one, two], [two, one]):
+        differences = board.compare(*readings)
+        assert len(differences) == 2
+        assert board.resplit(differences, readings) == ({0, 1} if minor else set())
+
+
+def test_unclear_old_line_is_minor() -> None:
+    old = (r"$S(n, k) - \#$ разб. неуп., $\forall i \quad a_i \le k$",)
+    unclear = r"$S(n, k)$ - [?] разб. неуп., $\forall i \quad a_i \le k$"
+    other = r"$S(n, k)$ - # разб. неур., $\forall i \quad a_i \le k$"
+    assert compared(unclear, other, old) == [True]
+    # A digit, a variable or a sign behind [?] may be new, as may a changed word.
+    assert compared("$S(n, [?]) = 1$", "$S(n, 2) = 1$", ("$S(n, 1) = 1$",)) == [False]
+    assert compared("$a [?] b = c + d$", "$a - b = c + d$", ("$a + b = c + d$",)) == [False]
+    assert compared(unclear.replace("k)$", "m)$"), other, old) == [False]
+    assert compared("$n=[?]$", "$n=3$", ("$n=4$",)) == [False]
+
+
+def test_appended_formula_is_not_a_correction() -> None:
+    old = r"$\hat{S}(n, k) = \sum_{i=0}^k i^n$"
+    new = r"$\hat{S}(n,k) = \sum_{i=0}^k i^n = \sum P$"
+    pair = board.Correction(old=old, new=new)
+    seen = board.Reading.model_validate(reading(new))
+    assert board.accepted_corrections([pair], [old], seen) == []
+    # A longer number is a changed one.
+    longer = board.Correction(old="$n=1$", new="$n=12$")
+    seen = board.Reading.model_validate(reading("$n=12$"))
+    assert len(board.accepted_corrections([longer], ["$n=1$"], seen)) == 1
+
+
+@pytest.mark.parametrize("said", [None, "$m!$"])
+def test_correction_without_mismatch_is_minor(
+    tmp_path: Path, fake: Fake, said: str | None
+) -> None:
+    old, new = r"$S(n, k \geqslant n) = S(n, n)$", r"$S(n, k > n) = S(n, n)$"
+    by_frame(
+        fake,
+        [reading(old), reading(new)],
+        [
+            draft(old, issues=[note(said)] if said else []),
+            draft(new, corrections=[(old, new)]),
+        ],
+    )
+    ctx = make_lecture(tmp_path, THREE[:2])
+    board.run(ctx)
+
+    [issue] = [i for i in result(ctx).blocks[0].issues if i.type == "corrected"]
+    assert issue.minor
+
+
+def test_recomputed_frame_drops_its_old_corrections(tmp_path: Path, fake: Fake) -> None:
+    by_frame(
+        fake,
+        [reading("$n^k$"), reading("$k^n$")],
+        [draft("$n^k$"), draft("$k^n$", corrections=[("$n^k$", "$k^n$")])],
+    )
+    ctx = make_lecture(tmp_path, THREE[:2])
+    board.run(ctx)
+    saved = result(ctx)
+    assert [i.type for i in saved.blocks[0].issues] == ["corrected"]
+    saved.blocks = saved.blocks[:1]
+    ctx.blocks_path.write_text(saved.model_dump_json())
+
+    by_frame(fake, [reading("$k^n$")], [draft("$k^n$")])
+    board.run(ctx)
+    assert result(ctx).blocks[0].issues == []
+
+
+FIGURES = [
+    "Схема: Диаграмма множества X с элементами 1, 2, ..., n",
+    "Схема: Диаграмма множества Y с ящиками 1, 2, ..., k",
+    "Схема: Схема отображения между двумя множествами со стрелками",
+]
+NOW = [
+    "Схема: Диаграмма множества X с элементами от 1 до n",
+    "Схема: Диаграмма множества Y с ящиками от 1 до k",
+    "Схема: Диаграмма отображения из X в Y со стрелками",
+    "Схема: Внизу овал с зачеркнутой незаполненной частью",
+]
+
+
+@pytest.mark.parametrize("numbers", [[], None, [4]])
+def test_added_drawing_is_not_lost(numbers: list[int] | None) -> None:
+    found = board.new_figures(NOW, FIGURES, numbers)
+    assert NOW[3] in found
+    if numbers is not None:
+        assert found == [NOW[3]]
+    assert board.new_figures(FIGURES, FIGURES, []) == []
+
+
+def test_nothing_new_is_said(tmp_path: Path, fake: Fake) -> None:
+    by_frame(fake, [reading("$x$"), reading("$x$")], [draft("$x$"), draft()])
+    ctx = make_lecture(tmp_path, THREE[:2])
+    board.run(ctx)
+    assemble.run(ctx)
+
+    phrase = "Новых строк не распознано, схемы и детали на фото"
+    assert result(ctx).blocks[1].board_md == phrase
+    assert phrase in ctx.lecture_path.read_text()
+
+
+def test_single_dot_in_a_drawing_is_a_label() -> None:
+    assert board.is_label(board.Line(where="центр", text="$.$", figure=True))
+    assert not board.is_label(board.Line(where="центр", text="$.$", figure=False))
+    assert not board.is_label(board.Line(where="центр", text="1.", figure=True))
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("$S(n, k)$ - кол-во неупоряд разб.", "$S(n, k)$ - кол-во неупоряд. разб."),
+        (r"# разб. неуп. $\forall i \; a_i \leqslant k$", r"# разб. неуп., $\forall i \ a_i \le k$"),
+        (r"разб. непуст, $\forall i$", r"разб. непуст., $\forall i$"),
+    ],
+)
+def test_punctuation_after_a_word_is_minor(first: str, second: str) -> None:
+    assert compared(first, second) == [True]
+
+
+def test_theorem_letter_in_either_alphabet_is_minor() -> None:
+    assert compared("T. $2^{n-1}$", "Т. $2^{n-1}$") == [True]
+    assert compared("T. $2^{n-1}$", "Т. $2^{n-2}$") == [False]
+    assert compared("$n$ T", "$n$ Т") == [False]
+
+
+def test_left_array_and_matrix_are_minor() -> None:
+    rows_ = r"2+1+1 \\ 1+2+1 \\ 1+1+2"
+    first = (
+        r"1. Ordered. $4 \quad 4, 3+1, 1+3, 2+2, \begin{array}{l} "
+        + rows_
+        + r" \end{array}, 1+1+1+1$"
+    )
+    second = (
+        r"1. Ordered. 4 $4$, $3+1, 1+3, 2+2$, $\begin{matrix} "
+        + rows_
+        + r" \end{matrix}$, $1+1+1+1$"
+    )
+    assert compared(first, second) == [True]
+    assert compared(first, second.replace("1+2+1", "1+3+1")) == [False]
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("$1,1,1+1$", "$1+1+1+1$"),
+        ("$3+1 = 1, 1, 1 + 1$", "$3+1 = 1+1+1+1$"),
+        ("разб. $a_1, a_2$", "разб. $a_1 a_2$"),
+        ("неуп. $k$", "неуп. $n$"),
+        ("неуп., $a_1$", "неуп. $a_2$"),
+        ("разб. $n-1$", "разб. $n+1$"),
+    ],
+)
+def test_formulas_keep_their_commas_and_signs(first: str, second: str) -> None:
+    assert compared(first, second) == [False]
 
 
 @live

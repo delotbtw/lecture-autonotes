@@ -32,6 +32,14 @@ AUTH_ERRORS = {
 }
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic"}
 PHOTO_MAX_SIDE = 2048
+FIGURE = "Схема: "
+SAME_FIGURE = 0.9
+NOTHING_NEW = "Новых строк не распознано, схемы и детали на фото"
+TABLE_SEPARATOR = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*$")
+# Tokens that an unreadable symbol must not stand for: digits, variables and signs.
+SIGNIFICANT = r"(?:\d|[A-Za-z]|[-+=<>!^_]|\\(?:le|ge|ne|times|cdot))(?![^ ])"
+UNCLEAR = "[ ? ]"
+UNCLEAR_CONTEXT = 4  # tokens that must be read for an unclear line to count as old
 
 
 class Settings(BaseModel):
@@ -65,6 +73,7 @@ class Answer(BaseModel):
 class Line(Answer):
     where: Where
     text: str
+    figure: bool = False  # a label inside a drawing
 
 
 class Reading(Answer):
@@ -81,11 +90,18 @@ class Note(Answer):
     speech: str | None
 
 
+class Correction(Answer):
+    old: str
+    new: str
+
+
 class Draft(Answer):
     title: str
     board_md: str
     speech_md: str
     issues: list[Note]
+    new_figures: list[int] = []
+    corrections: list[Correction] = []
 
 
 AnswerT = TypeVar("AnswerT", bound=Answer)
@@ -125,7 +141,10 @@ def make_client(settings: Settings, key: str) -> Any:
 
 
 def json_schema(model: type[Answer]) -> dict[str, Any]:
-    """Pydantic schema with `$ref` inlined, which not every provider resolves."""
+    """Pydantic schema with `$ref` inlined, which not every provider resolves.
+
+    Every property is required, as strict mode demands; defaults only soften parsing.
+    """
     schema = model.model_json_schema()
     definitions = schema.pop("$defs", {})
 
@@ -136,7 +155,10 @@ def json_schema(model: type[Answer]) -> dict[str, Any]:
             return node
         if "$ref" in node:
             return inline(definitions[node["$ref"].rsplit("/", 1)[-1]])
-        return {name: inline(value) for name, value in node.items()}
+        node = {name: inline(value) for name, value in node.items() if name != "default"}
+        if node.get("type") == "object":
+            node["required"] = list(node["properties"])
+        return node
 
     return inline(schema)
 
@@ -287,20 +309,29 @@ SPACING = re.compile(
 WRAPPERS = re.compile(r"\\(?:text|mathrm|mathit|operatorname)\s*\{([^{}]*)\}")
 SINGLE = re.compile(r"([\^_])\s*\{\s*(\\[A-Za-z]+|[^{}\\\s])\s*\}")
 DECORATION = re.compile(r"\\(?:underline|boxed)\s*\{")
+UNDERBRACE = re.compile(r"\\underbrace\s*\{")
+SUBSTACK = re.compile(r"\\substack\s*\{")
+LEFT_ARRAY = re.compile(r"\\begin\s*\{array\}\s*\{\s*l+\s*\}")
+# "Т." at the start of a line: the Cyrillic letter looks the same as the Latin one.
+CYRILLIC_THEOREM = re.compile(r"^([\s$]*)Т(?=[\s$]*\.)")
+DOTS_LABEL = re.compile(r"^\s*_\s*(?:\{\s*(?:\\[cl]?dots|…|\.\.\.)\s*\}|\\[cl]?dots)")
 TOKEN = re.compile(r"\\[A-Za-z]+|\\.|[А-Яа-яЁё]+|\S")
 SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹ⁿᵏ", "0123456789nk")
 SUBSCRIPTS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 
 
-def strip_decorations(text: str) -> str:
+def strip_decorations(text: str, pattern: re.Pattern[str] = DECORATION) -> str:
     """Remove underlines and boxes, which do not change what is written."""
-    while match := DECORATION.search(text):
+    while match := pattern.search(text):
         depth, end = 1, match.end()
         while end < len(text) and depth:
             depth += {"{": 1, "}": -1}.get(text[end], 0)
             end += 1
         inner = text[match.end() : end - 1 if not depth else end]
-        text = f"{text[: match.start()]} {inner} {text[end:]}"
+        tail = text[end:]
+        if pattern is UNDERBRACE:
+            tail = DOTS_LABEL.sub("", tail)
+        text = f"{text[: match.start()]} {inner} {tail}"
     return text
 
 
@@ -379,12 +410,17 @@ def formulas(text: str) -> list[str]:
     return [formula.strip() for formula in found]
 
 
+def known_parts(texts: list[str]) -> set[str]:
+    """Keys of the lines and of the formulas inside them."""
+    return {
+        normalize(part)
+        for text in texts
+        for part in (text, *text.splitlines(), *formulas(text))
+    }
+
+
 def unread_formulas(board_md: str, readings: list[Reading]) -> list[str]:
-    known: set[str] = set()
-    for reading in readings:
-        for line in reading.lines:
-            for part in (line.text, *line.text.splitlines(), *formulas(line.text)):
-                known.add(normalize(part))
+    known = known_parts([line.text for reading in readings for line in reading.lines])
     return [f for f in formulas(board_md) if normalize(_strip_marker(f)) not in known]
 
 
@@ -395,10 +431,25 @@ def _strip_marker(line: str) -> str:
 # --- comparison of readings ---
 
 
+def rows(reading: Reading) -> list[Line]:
+    """Non-empty lines, with every markdown table split into its rows."""
+    found = []
+    for line in reading.lines:
+        parts = line.text.splitlines()
+        if not any(TABLE_SEPARATOR.match(part) for part in parts):
+            parts = [line.text]
+        found += [
+            line.model_copy(update={"text": part})
+            for part in parts
+            if part.strip() and not TABLE_SEPARATOR.match(part)
+        ]
+    return found
+
+
 def compare(first: Reading, second: Reading) -> list[tuple[str, list[str]]]:
     """Places where the readings differ or are uncertain, as (where, variants)."""
-    left = [(line, normalize(line.text)) for line in first.lines if line.text.strip()]
-    right = [(line, normalize(line.text)) for line in second.lines if line.text.strip()]
+    left = [(line, normalize(line.text)) for line in rows(first)]
+    right = [(line, normalize(line.text)) for line in rows(second)]
     common = Counter(key for _, key in left) & Counter(key for _, key in right)
     found = [(line.where, [line.text]) for line, key in left if "[?]" in line.text and common[key]]
 
@@ -424,6 +475,188 @@ def compare(first: Reading, second: Reading) -> list[tuple[str, list[str]]]:
             found.append((line.where, [line.text, ""]))
     found += [(line.where, ["", line.text]) for line, _ in right]
     return found
+
+
+# --- minor marks, drawings and corrections ---
+
+
+def loose(text: str) -> str:
+    """Key that also ignores differences which cannot change the meaning."""
+    text = CYRILLIC_THEOREM.sub(r"\1T", text)
+    text = LEFT_ARRAY.sub(r"\\begin{matrix}", text)
+    text = re.sub(r"\\end\s*\{array\}", r"\\end{matrix}", text)
+    text = re.sub(r"(?<!\.)\.\.(?!\.)", r" \\dots ", text)
+    text = re.sub(r"\\Sigma(?![A-Za-z])|Σ", r" \\sum ", text)
+    # Two ways to stack the limits of a sum.
+    text = strip_decorations(text, SUBSTACK)
+    text = re.sub(r"\\atop(?![A-Za-z])|\\\\", r" \\newline ", text)
+    key = normalize(strip_decorations(text, UNDERBRACE))
+    key = re.sub(r", (?=\\dots)|(?<=\\dots) ,", "", key)
+    # Hyphens and spaces between words; a minus between variables stays.
+    key = re.sub(r"(?<=[А-Яа-яЁё]) - (?=[А-Яа-яЁё])", "", key)
+    # A period or a comma after a word; inside formulas they follow no word.
+    key = re.sub(r"(?<=[А-Яа-яЁё]{2})(?: [.,])+(?![^ ])", "", key)
+    key = re.sub(r"(?<=[А-Яа-яЁё]) (?=[А-Яа-яЁё])", "", key)
+    key = re.sub(r"(?<=[А-Яа-яЁё]) -$", "", key)
+    return re.sub(r"(?:(?:^| )[.,;])+$", "", key)
+
+
+def is_label(line: Line) -> bool:
+    """A drawing label: nothing but numbers, single letters and ellipses."""
+    if not line.figure:
+        return False
+    text = re.sub(r"\\[,;:! ]|\\q?quad(?![A-Za-z])|\\[()\[\]]|[$~]", " ", line.text)
+    text = re.sub(r"\\[vcld]?dots[a-z]?(?![A-Za-z])|[…⋮⋯]|\.{2,}", " ", text)
+    words = re.split(r"[\s,{}]+", text)
+    return all(re.fullmatch(r"\d+|[A-Za-zА-Яа-яЁё]|\.", word) for word in words if word)
+
+
+def is_old_but_unclear(variant: str, old: set[str]) -> bool:
+    """A line with [?] whose readable part repeats an old line."""
+    parts = loose(variant).split(UNCLEAR)
+    if len(parts) < 2 or len(" ".join(parts).split()) < UNCLEAR_CONTEXT:
+        return False
+    pattern = rf"(?!{SIGNIFICANT})\S+".join(re.escape(part) for part in parts)
+    return any(re.fullmatch(pattern, line) for line in old)
+
+
+def resplit(differences: list[tuple[str, list[str]]], readings: list[Reading]) -> set[int]:
+    """Differences that only come from one text split into neighbouring lines differently."""
+    found: set[int] = set()
+    for side in (0, 1):
+        texts = [line.text for line in rows(readings[1 - side])]
+        for index, (_, variants) in enumerate(differences):
+            if len(variants) != 2 or not variants[side]:
+                continue
+            # The other reading's lines that may be pieces of this one.
+            pieces = {
+                other[1 - side]: number
+                for number, (_, other) in enumerate(differences)
+                if len(other) == 2 and other[1 - side] and (number == index or not other[side])
+            }
+            whole = loose(variants[side])
+            for start in range(len(texts)):
+                for end in range(start + 2, len(texts) + 1):
+                    window = texts[start:end]
+                    if not all(text in pieces for text in window):
+                        break
+                    if variants[1 - side] and variants[1 - side] not in window:
+                        continue
+                    pattern = r"(?: [.,;])? ?".join(re.escape(loose(text)) for text in window)
+                    if re.fullmatch(pattern, whole):
+                        found |= {index, *(pieces[text] for text in window)}
+    return found
+
+
+def is_minor(variants: list[str], previous: list[str], readings: list[Reading]) -> bool:
+    """Whether an unclear place may be left out of the text and kept in the table only."""
+    if len(variants) > 1 and len({loose(v) for v in variants}) == 1:
+        return True
+    old = {loose(part) for line in previous for part in (line, *line.splitlines())} - {""}
+    if any(loose(v) in old or is_old_but_unclear(v, old) for v in variants):
+        return True
+    labels = {normalize(line.text) for r in readings for line in r.lines if is_label(line)}
+    filled = [v for v in variants if v.strip()]
+    return bool(filled) and all(normalize(v) in labels for v in filled)
+
+
+def previous_lines(previous: Block | None) -> list[str]:
+    """Everything read on the previous frame; old blocks only have their new text."""
+    if previous is None:
+        return []
+    if previous.board_lines:
+        return previous.board_lines
+    return [s for s in previous.board_md.splitlines() if s.strip() and s != NOTHING_NEW]
+
+
+def text_lines(reading: Reading) -> list[str]:
+    return [line.text for line in reading.lines if not is_label(line)]
+
+
+def figure_lines(reading: Reading) -> list[str]:
+    found = []
+    for figure in reading.figures:
+        text = " ".join(unwrap(figure).split())
+        if text:
+            found.append(FIGURE + (text.replace("$", "") if latex_problem(text) else text))
+    # Labels must not disappear without a trace.
+    if not found and any(is_label(line) for line in reading.lines):
+        found.append(f"{FIGURE}рисунок с подписями, см. фото")
+    return found
+
+
+def new_figures(current: list[str], previous: list[str], numbers: list[int] | None) -> list[str]:
+    """Drawings that the previous block did not have; `numbers` is the model's choice.
+
+    If there are more drawings than before and the model named too few of them,
+    the ones least like the old drawings are added.
+    """
+    old = [normalize(line) for line in previous if line.startswith(FIGURE)]
+    if not old:
+        return current
+    likeness = [
+        max(difflib.SequenceMatcher(None, normalize(line), other).ratio() for other in old)
+        for line in current
+    ]
+    chosen = {
+        i
+        for i in range(len(current))
+        if (numbers is None or i + 1 in numbers) and likeness[i] < SAME_FIGURE
+    }
+    missing = len(current) - len(old) - len(chosen)
+    if missing > 0:
+        rest = sorted(set(range(len(current))) - chosen, key=lambda i: likeness[i])
+        chosen.update(rest[:missing])
+    return [current[i] for i in sorted(chosen)]
+
+
+def without_labels(board_md: str, reading: Reading) -> str:
+    """Drop labels and drawing lines that the model added on its own."""
+    written = {normalize(text) for text in text_lines(reading)}
+    labels = {normalize(line.text) for line in reading.lines if is_label(line)} - written - {""}
+    kept = []
+    for line in board_md.splitlines():
+        key = normalize(_strip_marker(line))
+        invented = line.lstrip().startswith(FIGURE.strip()) and normalize(line) not in written
+        if key not in labels and not invented:
+            kept.append(line)
+    return "\n".join(kept).strip()
+
+
+def is_continuation(old: str, new: str) -> bool:
+    """Whether `new` is `old` with something written after it."""
+    if not new.startswith(f"{old} "):
+        return False
+    # A longer number is another number.
+    return not (old[-1].isdigit() and new[len(old) + 1].isdigit())
+
+
+def confirmed_by_speech(old: str, previous: Block) -> bool:
+    """Whether the previous block already has a mismatch about this formula."""
+    return any(
+        issue.type == "mismatch" and issue.board and normalize(old) in known_parts([issue.board])
+        for issue in previous.issues
+    )
+
+
+def accepted_corrections(
+    pairs: list[Correction], previous: list[str], reading: Reading
+) -> list[tuple[str, str, str]]:
+    """Keep the pairs that the two readings confirm, as (where, old, new)."""
+    before = known_parts(previous)
+    now = known_parts([line.text for line in reading.lines])
+    found: dict[tuple[str, str], tuple[str, str, str]] = {}
+    for pair in pairs:
+        old, new = normalize(pair.old), normalize(pair.new)
+        if not old or not new or old not in before or new not in now or old in now:
+            continue
+        if is_continuation(old, new):
+            continue
+        where = next(
+            line.where for line in reading.lines if new in known_parts([line.text])
+        )
+        found[old, new] = (where, pair.old, pair.new)
+    return list(found.values())
 
 
 # --- speech and blocks ---
@@ -461,12 +694,18 @@ def block_request(
     speech: list[Segment],
     glossary: str,
 ) -> str:
+    labels = {line.text for line in reading.lines if is_label(line)}
     parts = {
-        "Чтение доски": "\n".join(line.text for line in reading.lines),
-        "Схемы на доске": "\n".join(reading.figures),
-        "Расхождения двух чтений": "\n".join(" | ".join(v) for _, v in differences),
+        "Чтение доски": "\n".join(text_lines(reading)),
+        "Схемы на доске": "\n".join(
+            f"{number}. {line.removeprefix(FIGURE)}"
+            for number, line in enumerate(figure_lines(reading), 1)
+        ),
+        "Расхождения двух чтений": "\n".join(
+            " | ".join(v) for _, v in differences if not {x for x in v if x} <= labels
+        ),
         "Предыдущий блок этой доски": (
-            f"{previous.title}\n{previous.board_md}" if previous else ""
+            "\n".join([previous.title, *previous_lines(previous)]) if previous else ""
         ),
         "Речь": "\n".join(f"[{s.start:.1f}–{s.end:.1f}] {s.text}" for s in speech),
         "Глоссарий": glossary,
@@ -482,7 +721,8 @@ def make_block(
     previous: Block | None,
     glossary: str,
     pool: ThreadPoolExecutor,
-) -> Block:
+) -> tuple[Block, list[Issue]]:
+    """Return the block and the corrections it brings to the previous one."""
     grid = (ctx.config.model_extra or {}).get("frames", {})
     issues: list[Issue] = []
 
@@ -500,8 +740,12 @@ def make_block(
     photo = f"[Фото доски]({frame.file})"
     raw_speech = " ".join(s.text for s in speech)
 
-    def block(title: str, board_md: str, speech_md: str) -> Block:
-        return Block(
+    before = previous_lines(previous)
+    board_lines: list[str] = []
+    corrected: list[Issue] = []
+
+    def block(title: str, board_md: str, speech_md: str) -> tuple[Block, list[Issue]]:
+        made = Block(
             frame=frame.id,
             t=frame.t,
             from_=frame.from_,
@@ -509,7 +753,9 @@ def make_block(
             board_md=unwrap(board_md),
             speech_md=unwrap(speech_md),
             issues=issues,
+            board_lines=board_lines,
         )
+        return made, corrected
 
     path = ctx.lecture_dir / frame.file
     if not path.is_file():
@@ -519,25 +765,40 @@ def make_block(
     except BadAnswer:
         issue("failed", frame.file)
         return block("Кадр не обработан", photo, raw_speech)
+    first = readings[0]
+    figures = figure_lines(first)
+    board_lines = [line.text for line in first.lines if line.text.strip()] + figures
     differences = compare(*readings)
-    for where, variants in differences:
-        issue("unreadable", where, variants)
+    pieces = resplit(differences, readings)
+    for number, (where, variants) in enumerate(differences):
+        minor = number in pieces or is_minor(variants, before, readings)
+        issue("unreadable", where, variants, minor=minor)
 
     try:
         draft = api.ask(
             Draft,
             prompts.load("block"),
-            block_request(readings[0], differences, previous, speech, glossary),
+            block_request(first, differences, previous, speech, glossary),
             api.settings.seeds[0],
             lambda d: [d.board_md, d.speech_md],
         )
     except BadAnswer:
         issue("failed", frame.file)
-        board_md = "\n".join(line.text for line in readings[0].lines)
+        board_md = "\n".join(text_lines(first) + new_figures(figures, before, None))
         return block("Кадр не обработан", f"{board_md}\n\n{photo}".strip(), raw_speech)
 
-    for formula in unread_formulas(draft.board_md, readings):
-        issue("unreadable", "формула не совпадает с чтением доски", [formula])
+    board_md = without_labels(draft.board_md, first)
+    for formula in unread_formulas(board_md, readings):
+        minor = is_minor([formula], before, readings)
+        issue("unreadable", "формула не совпадает с чтением доски", [formula], minor=minor)
+    for where, old, new in accepted_corrections(draft.corrections, before, first):
+        corrected.append(
+            Issue(
+                type="corrected", t=frame.t, t_end=None, frame=frame.id, where=where,
+                variants=[unwrap(old), unwrap(new)], board=None, speech=None,
+                minor=not (previous and confirmed_by_speech(old, previous)),
+            )
+        )  # fmt: skip
     for note in draft.issues:
         known = speech and note.t is not None and speech[0].start <= note.t <= speech[-1].end
         issue(
@@ -548,7 +809,9 @@ def make_block(
             board=note.board,
             speech=note.speech,
         )
-    return block(draft.title, draft.board_md, draft.speech_md)
+    drawings = new_figures(figures, before, draft.new_figures)
+    board_md = "\n".join(filter(None, [board_md, *drawings])) or NOTHING_NEW
+    return block(draft.title, board_md, draft.speech_md)
 
 
 def read_glossary(subject: str) -> str:
@@ -631,15 +894,17 @@ def run(ctx: Context) -> None:
             for number, frame in enumerate(selected, 1):
                 if frame.id not in ready:
                     print(f"[board] кадр {frame.id} ({number} из {len(selected)})")
-                    ready[frame.id] = make_block(
-                        api,
-                        ctx,
-                        frame,
-                        speech[frame.id],
-                        previous.get(frame.board),
-                        glossary,
-                        pool,
+                    before = previous.get(frame.board)
+                    ready[frame.id], corrected = make_block(
+                        api, ctx, frame, speech[frame.id], before, glossary, pool
                     )
+                    # A recomputed frame replaces whatever it had corrected before.
+                    for other in ready.values():
+                        other.issues = [
+                            i for i in other.issues if (i.type, i.frame) != ("corrected", frame.id)
+                        ]
+                    if before:
+                        before.issues += corrected
                     save()
                 previous[frame.board] = ready[frame.id]
         if not selected:

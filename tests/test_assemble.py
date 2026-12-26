@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -5,7 +6,7 @@ from lecture import assemble, storage
 from lecture.config import Config, Context
 from lecture.models import Block, Blocks, Frame, Frames, Issue, Meta, Segment, Transcript
 
-MARK = re.compile(r"^\[(?:НЕРАЗБОРЧИВО|НЕ СЛЫШНО|РАСХОЖДЕНИЕ|ЗАКРЫТО|НЕ ОБРАБОТАНО) \|.*\]$", re.M)
+MARK = re.compile(r"^\[(?:НЕРАЗБОРЧИВО|НЕ СЛЫШНО|РАСХОЖДЕНИЕ|ЗАКРЫТО|НЕ ОБРАБОТАНО|ИСПРАВЛЕНО ПОЗЖЕ) \|.*\]$", re.M)
 ROW = re.compile(r"^\| \d+ \|", re.M)
 
 
@@ -111,7 +112,8 @@ def test_marks_have_exact_format_and_match_table(tmp_path: Path) -> None:
         "[РАСХОЖДЕНИЕ | 00:52:30 | кадр k001 | доска: $|X|$ | речь: «эн минус один»]",
     ]
     assert len(ROW.findall(text)) == len(issues)
-    assert "- Сомнительных мест: 5" in text
+    assert "- Сомнительных мест: 5, ещё мелких: 0" in text
+    assert "## Мелкие пометки" not in text
     assert "доска: $\\|X\\|$ \\| речь: «эн минус один»" in text
 
 
@@ -158,3 +160,40 @@ def test_board_headings_do_not_break_structure(tmp_path: Path) -> None:
 
     assert "**Тема**" in text and "**Подтема**" in text
     assert "\n## Подтема" not in text
+
+
+def test_minor_marks_and_corrections(tmp_path: Path) -> None:
+    issues = (
+        issue("unreadable", 100, "k001", variants=["мелко.", "мелко"], minor=True),
+        issue("unreadable", 100, "k001", variants=["x_i", "x_j"]),
+        issue("corrected", 3303, "k002", variants=["n^k", "k^n"]),
+    )
+    text = build(tmp_path, [frame(1, 100)], [block(1, 100, issues=issues)], [])
+
+    assert MARK.findall(text) == [
+        "[ИСПРАВЛЕНО ПОЗЖЕ | 00:55:03 | кадр k002 | было: n^k | стало: k^n]",
+        "[НЕРАЗБОРЧИВО | 00:01:40 | кадр k001 | центр | варианты: x_i, x_j]",
+    ]
+    assert "- Сомнительных мест: 2, ещё мелких: 1" in text
+    important, minor = text.split("## Все пометки")[1].split("## Мелкие пометки")
+    assert re.findall(r"^\| (\d+) \|", important, re.M) == ["1", "2"]
+    assert re.findall(r"^\| (\d+) \|", minor, re.M) == ["3"]
+    assert "мелко., мелко" in minor
+
+
+def test_old_blocks_file_is_assembled(tmp_path: Path) -> None:
+    old = {
+        "frame": "k001", "t": 100.0, "from": 0.0, "title": "Старый", "board_md": "$x$",
+        "speech_md": "", "issues": [
+            {
+                "type": "unreadable", "t": 100.0, "t_end": None, "frame": "k001",
+                "where": "центр", "variants": ["a", "b"], "board": None, "speech": None,
+            }
+        ],
+    }  # fmt: skip
+    saved = Blocks.model_validate({"model": "m", "requests": 1, "blocks": [old]})
+    assert saved.blocks[0].board_lines == [] and not saved.blocks[0].issues[0].minor
+
+    (tmp_path / "blocks.json").write_text(json.dumps({"model": "m", "requests": 1, "blocks": [old]}))
+    text = build(tmp_path, [frame(1, 100)])
+    assert "Старый" in text and "- Сомнительных мест: 1, ещё мелких: 0" in text
