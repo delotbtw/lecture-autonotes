@@ -1,0 +1,31 @@
+[project]
+name = "lecture"
+version = "0.1.0"
+description = "Lecture video to structured notes"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy",
+    "scipy",
+    "opencv-python",
+    "pydantic",
+    "google-genai",
+    "python-dotenv",
+    "gigaam[torch]",
+]
+
+[project.scripts]
+lecture = "lecture.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv.sources]
+gigaam = { git = "https://github.com/salute-developers/GigaAM", rev = "323ca6982c2238f9a7dd728e769dce09e1bcb908" }
+
+[build-system]
+requires = ["uv_build>=0.9,<0.10"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
