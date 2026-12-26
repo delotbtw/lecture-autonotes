@@ -1,0 +1,58 @@
+# Root folder for lecture results; relative paths are resolved against this file.
+output_root = "output"
+
+[speech]
+# GigaAM model; the fallback is "v3_e2e_rnnt".
+model = "v4_rnnt"
+
+[frames]
+# Pixel counts and kernel fractions refer to the board scaled to `process_width`.
+sample_seconds = 3.0
+median_samples = 9
+min_visible_samples = 3
+grid_rows = 3
+grid_cols = 4
+settle_seconds = 15.0
+merge_seconds = 15.0
+control_seconds = 300.0
+confirm_samples = 2
+process_width = 640
+min_process_width = 320        # narrower boards are enlarged to this before analysis
+# Warning about a board whose strokes are seen while its voted state stays without text.
+silent_samples = 20            # samples in a row
+silent_min_pixels = 150        # stroke pixels that make a sample count; clutter stays below
+board_polarity = "auto"        # "auto" | "light" | "dark"
+light_board_level = 110        # median gray above this means a light board
+border_fraction = 0.012        # ignored strip along the board edges
+# Stroke contrast relative to the local background.
+ink_contrast_light = 0.08
+ink_contrast_dark = 0.25
+ink_kernel_fraction = 0.025
+min_component_pixels = 12
+sharp_kernel_fraction = 0.014  # second, narrow background that rejects wiping smears
+sharp_ratio = 0.75             # contrast a stroke keeps against the narrow background
+solid_kernel_fraction = 0.014  # ink patches at least this wide are sponges or smears
+edge_fraction = 0.04           # strokes wholly this close to the edge are the board's rail
+# Occluders: solid areas unlike the board, or moving areas wider than a stroke.
+occluder_contrast_light = 0.25
+occluder_contrast_dark = 0.28
+motion_contrast = 0.12
+occluder_kernel_fraction = 0.028
+occluder_margin_fraction = 0.02
+# Comparison of stroke masks; lower values keep more frames.
+tolerance_pixels = 2
+noise_pixels = 15
+write_min_pixels = 50
+erase_min_pixels = 50
+occluded_fraction = 0.2
+# A frame is dropped when another kept frame of its board has all of its text.
+presence_ratio = 0.55          # a stroke is still there with this share of its contrast
+lost_samples = 3               # absent for this many samples in a row means erased
+text_min_pixels = 30           # smaller groups of strokes are not text
+text_gap_fraction = 0.012      # strokes this close belong to one group
+# A frame taken mid-wipe may differ from the frame before the wipe only by smears.
+wipe_seconds = 60.0            # wiping went on this shortly before and after the frame
+wipe_residue_share = 0.2       # at most this share of its strokes may be new
+composite_samples = 5
+obstructed_fraction = 0.05     # board share never seen on a frame that calls for another one
+jpeg_quality = 95
