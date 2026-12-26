@@ -1,6 +1,7 @@
 """Lecture folder preparation and step orchestration."""
 
 import tempfile
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from scipy.io import wavfile
 from lecture import assemble, audio, board, board_region, frames, speech, storage
 from lecture.config import Config, Context
 from lecture.errors import LectureError
-from lecture.models import Frames, Meta, Region, Sync, Transcript
+from lecture.models import Blocks, Frames, Meta, Region, Sync, Transcript
 
 STEPS = ("region", "audio", "speech", "frames", "board", "assemble")
 MODULES = {"audio": audio, "speech": speech, "frames": frames, "board": board, "assemble": assemble}
@@ -64,6 +65,24 @@ def run_step(ctx: Context, step: str, corners: Sequence[str] | None = None) -> N
         board_region.run(ctx, corners)
     else:
         MODULES[step].run(ctx)
+
+
+def saved_requests(ctx: Context) -> int:
+    """Requests recorded in `blocks.json`; they add up over the runs that filled it."""
+    if not storage.is_valid(ctx.blocks_path, Blocks):
+        return 0
+    return storage.read_model(ctx.blocks_path, Blocks).requests
+
+
+def report(ctx: Context, durations: dict[str, float | None], before: int) -> None:
+    times = ", ".join(
+        f"{step} {'пропуск' if seconds is None else f'{seconds:.1f} с'}"
+        for step, seconds in durations.items()
+    )
+    total = saved_requests(ctx)
+    print(f"[итог] время шагов: {times}")
+    print(f"[итог] запросов к API: за этот запуск {total - before}, всего по лекции {total}")
+    print(f"[итог] конспект: {ctx.lecture_path}")
 
 
 def read_meta(video: Path, external: Path | None, subject: str) -> Meta:
@@ -163,11 +182,17 @@ def run_pipeline(
 
     invalidate(ctx, [s for s in STEPS if s in stale])
     storage.write_model(ctx.meta_path, meta)
+    before = saved_requests(ctx)
+    durations: dict[str, float | None] = {}
     for step in STEPS:
         if is_done(ctx, step):
             print(f"[{step}] готово, пропуск")
+            durations[step] = None
         else:
+            started = time.perf_counter()
             run_step(ctx, step, corners)
+            durations[step] = time.perf_counter() - started
+    report(ctx, durations, before)
     return lecture_dir
 
 

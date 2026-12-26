@@ -6,12 +6,19 @@ from scipy import ndimage, signal
 from scipy.io import wavfile
 
 from conftest import CORNERS, RATE, make_video, speech_like, write_wav
-from lecture import cli
-from lecture.models import Sync
+from lecture import cli, speech
+from lecture.models import Segment, Sync
 
 DURATION = 600.0
 OFFSET = 7.3
 DRIFT = 0.5 / 600
+
+
+@pytest.fixture(autouse=True)
+def fake_speech(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the speech model out of the tests."""
+    segment = Segment(start=1.0, end=2.0, text="Проверка.", words=[])
+    monkeypatch.setattr(speech, "recognize", lambda name, path: ([segment], "fake", 0.0))
 
 
 @pytest.fixture(scope="module")

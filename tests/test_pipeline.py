@@ -4,8 +4,8 @@ import pytest
 from scipy.io import wavfile
 
 from conftest import CORNERS, make_video
-from lecture import board, cli
-from lecture.models import Blocks, Frames, Meta, Region, Sync, Transcript
+from lecture import board, cli, speech
+from lecture.models import Blocks, Frames, Meta, Region, Segment, Sync, Transcript
 
 SCHEMAS = {
     "meta.json": Meta,
@@ -16,6 +16,13 @@ SCHEMAS = {
     "blocks.json": Blocks,
 }
 STUB_FILES = ["transcript.json", "frames.json", "blocks.json", "lecture.md"]
+
+
+@pytest.fixture(autouse=True)
+def fake_speech(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the speech model out of the tests."""
+    segment = Segment(start=1.0, end=2.0, text="Проверка.", words=[])
+    monkeypatch.setattr(speech, "recognize", lambda name, path: ([segment], "fake", 0.0))
 
 
 def run(video: Path, *extra: str) -> int:
